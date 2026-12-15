@@ -214,6 +214,11 @@ export function AutomationCard({
 
   const effectiveScript = draftScript ?? script;
 
+  // Truth from the stream: on serverless deployments the run happens on a
+  // headless cloud browser, so the "watch it live" checkbox (which only
+  // opens a local window) must not drive the narration banner.
+  const remoteRun = runLogs.some((line) => /remote cloud browser/i.test(line.text));
+
   // Prerequisites derive straight from the test case; the form resets when a
   // different row is automated (state adjusted during render, not in an effect).
   const fields = useMemo<PrerequisiteField[]>(
@@ -474,7 +479,7 @@ export function AutomationCard({
                   className="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-900 accent-blue-500 cursor-pointer"
                 />
                 <Monitor className="h-3.5 w-3.5 text-zinc-500" />
-                Watch it live (open browser)
+                Watch it live (local runs)
               </label>
               <Button
                 type="button"
@@ -510,9 +515,11 @@ export function AutomationCard({
             <div className="flex items-center gap-2.5 rounded-lg border border-blue-500/20 bg-blue-950/20 p-3 text-xs text-zinc-300">
               <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               <span>
-                {headed
-                  ? `A browser window is open on your desktop — watch it perform each step of ${testCase.id}, with a short pause between actions. Everything is also narrated live below.`
-                  : `Browser is executing the steps of ${testCase.id} in the background — every action is narrated live below.`}
+                {remoteRun
+                  ? `Running headless on a cloud browser — every step of ${testCase.id} is narrated and screenshotted live below.`
+                  : headed
+                    ? `A browser window is open on your desktop — watch it perform each step of ${testCase.id}, with a short pause between actions. Everything is also narrated live below.`
+                    : `Browser is executing the steps of ${testCase.id} in the background — every action is narrated live below.`}
               </span>
             </div>
           )}

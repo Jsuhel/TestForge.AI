@@ -91,7 +91,7 @@ async function launchBrowser(headed: boolean) {
     ]) {
       try {
         const browser = await withTimeout(attempt.run(), 35_000, `remote browser (${attempt.how})`);
-        return { browser, label: "Remote cloud browser" };
+        return { browser, label: "Remote cloud browser (headless)" };
       } catch (error) {
         lastError = error;
       }
@@ -426,15 +426,36 @@ export async function runTestCase(
   emit({
     kind: "info",
     text: usingRemote
-      ? "Connecting to the remote cloud browser — watch each step live below (screenshots stream in)."
+      ? "Connecting to the remote cloud browser — the run is headless; every step and screenshot streams live below."
       : `Launching ${headed ? "a visible (headed)" : "a headless"} browser…`,
   });
   const { browser, label } = await launchBrowser(headed);
   emit({ kind: "success", text: `${label} is up and running` });
 
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const page = await context.newPage();
+    // The cloud browser can ACCEPT the connection yet stall the first
+    // context forever when its single session slot is taken (browserless
+    // free tier = one concurrent run). Bound both calls so a busy browser
+    // fails fast with an honest message instead of hanging silently until
+    // the whole function is killed at its duration limit.
+    const { context, page } = await (async () => {
+      try {
+        const context = await withTimeout(
+          browser.newContext({ viewport: { width: 1280, height: 800 } }),
+          25_000,
+          "browser context",
+        );
+        const page = await withTimeout(context.newPage(), 25_000, "page");
+        return { context, page };
+      } catch (error) {
+        throw new RunError(
+          (usingRemote
+            ? "The cloud browser accepted the connection but never opened a page — usually another run is still holding it (the browserless free tier allows ONE run at a time). Wait for the running test to finish, then try again.\n"
+            : "The browser opened but a page could not be created.\n") +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      }
+    })();
     emit({ kind: "info", text: "New page opened (1280×800) — watching for errors…" });
 
     // If the visible window dies mid-run (crash, user closed it), say so once
@@ -568,7 +589,10 @@ export async function runTestCase(
 
     return {
       url: value(params, "url", "(no url provided)"),
-      headed,
+      // Remote cloud browsers are always headless — report that honestly
+      // instead of echoing the client's "watch it live" checkbox, which only
+      // applies to browsers launched on the user's own machine.
+      headed: usingRemote ? false : headed,
       browser: label,
       overall: expectedStatus === "passed" && !anyFailed ? "passed" : "failed",
       durationMs: Date.now() - started,

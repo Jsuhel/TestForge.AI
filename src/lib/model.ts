@@ -15,9 +15,19 @@ export const AI_MODEL =
   process.env.ANTHROPIC_DEFAULT_OPUS_MODEL ??
   "claude-opus-5";
 
-/** OpenRouter default model — Gemini 3.8 Flash. */
+/** OpenRouter default — GLM 5.3 (free tier), matching the primary engine.
+ *  The old gemini flash fallbacks are gone from OpenRouter (2.5-flash was
+ *  removed outright — 404; 3.8-flash now requires credits — 402). */
 export const OPENROUTER_MODEL =
-  process.env.OPENROUTER_MODEL ?? "google/gemini-3.8-flash";
+  process.env.OPENROUTER_MODEL ?? "z-ai/glm-5.3:free";
+
+/** Backup models tried in order when the preferred one rejects the call
+ *  (rate-limit, no credits, unavailable). All currently free on OpenRouter. */
+const OPENROUTER_FALLBACK_MODELS = [
+  "z-ai/glm-5.3:free",
+  "google/gemma-4-31b-it:free",
+  "google/gemma-4-26b-a4b-it:free",
+];
 
 /** Human-readable engine name for UI badges ("GLM AI", "OpenRouter AI", "Claude AI"). */
 export function aiEngineLabel(provider?: "glm" | "openrouter" | "claude"): string {
@@ -92,8 +102,8 @@ async function getOpenRouterRemainingRatio(apiKey: string): Promise<number | nul
 
 /**
  * Call OpenRouter API as a fallback when GLM is unavailable.
- * Primary: google/gemini-3.8-flash
- * If limits reach less than 70% (or on rate-limit error): automatically switches to google/gemini-2.5-flash.
+ * Tries the preferred model first, then free backups (GLM → Gemma) in order;
+ * a rejected model (402/404/429) falls through to the next one.
  */
 async function callOpenRouter(
   system: string,
@@ -103,21 +113,18 @@ async function callOpenRouter(
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) return null;
 
-  // Check remaining limit ratio
+  // Informational only — quota no longer reorders the candidates (the model
+  // it used to switch to, gemini-2.5-flash, has been removed from OpenRouter).
   const remainingRatio = await getOpenRouterRemainingRatio(apiKey);
-  const isBelow70Percent = remainingRatio !== null && remainingRatio < 0.70;
-
-  if (isBelow70Percent) {
+  if (remainingRatio !== null && remainingRatio < 0.70) {
     console.warn(
-      `[OpenRouter] Remaining limit is at ${(remainingRatio * 100).toFixed(1)}% (< 70%). Switching to google/gemini-2.5-flash.`
+      `[OpenRouter] Remaining limit is at ${(remainingRatio * 100).toFixed(1)}% (< 70%).`
     );
   }
 
-  // Model prioritization:
-  // If limit reaches < 70%, prioritize Gemini 2.5 Flash; otherwise use Gemini 3.8 Flash.
-  const candidateModels = isBelow70Percent
-    ? ["google/gemini-2.5-flash", "google/gemini-3.8-flash"]
-    : [OPENROUTER_MODEL, "google/gemini-2.5-flash"];
+  // Preferred model first, then known-free backups. Any 4xx (no credits,
+  // rate limit, model gone) moves on to the next candidate.
+  const candidateModels = [OPENROUTER_MODEL, ...OPENROUTER_FALLBACK_MODELS.filter(m => m !== OPENROUTER_MODEL)];
 
   for (const model of candidateModels) {
     try {
