@@ -273,8 +273,10 @@ async function localList(): Promise<ProjectSession[]> {
 
 async function localGet(id: string): Promise<ProjectSession | null> {
   try {
-    const session = await dbGet(id);
-    return session ?? null;
+    // IndexedDB miss is NOT "session doesn't exist" — the localStorage
+    // emergency copy (written when IndexedDB was unavailable) must still be
+    // consulted, otherwise that copy can be saved but never restored.
+    return (await dbGet(id)) ?? lsGet(id);
   } catch {
     return lsGet(id);
   }
