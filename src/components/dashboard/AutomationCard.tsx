@@ -202,10 +202,15 @@ export function AutomationCard({
   // While null the script is read-only; a string means the editor is open.
   const [draftScript, setDraftScript] = useState<string | null>(null);
 
-  // A regenerated script or a different test case invalidates the draft.
-  useEffect(() => {
+  // A regenerated script or a different test case invalidates the draft
+  // (state adjusted during render, not in an effect — same idiom as
+  // appliedKey below, so a stale draft never paints for a frame).
+  const draftKey = `${testCase.id}::${script}`;
+  const [draftKeyApplied, setDraftKeyApplied] = useState(draftKey);
+  if (draftKeyApplied !== draftKey) {
+    setDraftKeyApplied(draftKey);
     setDraftScript(null);
-  }, [script, testCase.id]);
+  }
 
   const effectiveScript = draftScript ?? script;
 

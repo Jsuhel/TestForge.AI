@@ -127,8 +127,8 @@ export default function DashboardPage() {
 
   // Hydrate once on mount: ?session= param wins, else the last active session.
   // The composer renders only once `hydrated` flips — so flip it FAST:
-  // instantly when no session can restore, and never later than 1.2s even if
-  // the session fetch crawls. The sidebar list refreshes in the background
+  // next tick when no session can restore, and never later than 1.2s even
+  // if the session fetch crawls. The sidebar list refreshes in the background
   // and must never gate first paint (it used to — 3s+ Supabase round trips
   // left the hero stuck without its search box).
   useEffect(() => {
@@ -136,29 +136,35 @@ export default function DashboardPage() {
     const paramId = new URLSearchParams(window.location.search).get("session");
     const savedId = paramId ?? getActiveSessionId();
 
-    if (!savedId) {
-      setHydrated(true);
-      void refreshSessions();
-      return () => {
-        cancelled = true;
-      };
+    // One bail timer covers both paths: 0ms when nothing can restore (so the
+    // composer paints on the first frame after mount, and the sidebar refresh
+    // starts right behind it), 1.2s as the ceiling while a session fetch is
+    // in flight. Every setState happens in async callbacks — never
+    // synchronously in the effect body.
+    const flip = () => {
+      if (!cancelled) setHydrated(true);
+    };
+    const bail = setTimeout(
+      () => {
+        flip();
+        if (!savedId) void refreshSessions();
+      },
+      savedId ? 1200 : 0,
+    );
+
+    if (savedId) {
+      void (async () => {
+        try {
+          const session = await getSession(savedId);
+          if (session && !cancelled) applySession(session);
+        } catch {
+          // offline or deleted — the empty upload view is the right fallback
+        }
+        await refreshSessions();
+        clearTimeout(bail);
+        flip();
+      })();
     }
-
-    const bail = setTimeout(() => {
-      if (!cancelled) setHydrated(true);
-    }, 1200);
-
-    void (async () => {
-      try {
-        const session = await getSession(savedId);
-        if (session && !cancelled) applySession(session);
-      } catch {
-        // offline or deleted — the empty upload view is the right fallback
-      }
-      await refreshSessions();
-      clearTimeout(bail);
-      if (!cancelled) setHydrated(true);
-    })();
 
     return () => {
       cancelled = true;
