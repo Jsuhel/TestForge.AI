@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { FileUp } from "lucide-react";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { Header } from "@/components/layout/Header";
 import { BrandFab } from "@/components/layout/BrandFab";
@@ -708,9 +709,22 @@ export default function DashboardPage() {
               </h1>
 
               {showAnalysis && (
-                <p className="mt-3 sm:mt-4 text-balance text-sm sm:text-base text-zinc-500 max-w-lg px-4">
-                  From requirements to reliable testing
-                </p>
+                <div className="mt-3 sm:mt-4 flex flex-wrap items-center justify-center gap-3 px-4">
+                  <p className="text-balance text-sm sm:text-base text-zinc-500 max-w-lg">
+                    From requirements to reliable testing
+                  </p>
+                  {/* The upload composer lives on the landing view only — once
+                      a session is open this pill is the always-visible way
+                      back to it (the sidebar's New project does the same). */}
+                  <button
+                    type="button"
+                    onClick={startNewSession}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-zinc-300 ring-1 ring-white/10 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    Upload new document
+                  </button>
+                </div>
               )}
 
               {/* Step 1: FSD Upload / Requirement Analysis.
