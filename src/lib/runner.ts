@@ -304,8 +304,20 @@ async function executeStep(
   //    before step 1), so these steps only retry sign-in when one is implied.
   if (/navigate|access the application|open the app|go to/.test(s)) {
     const wantsLogin = LOGIN_INTENT.test(step) || LOGIN_INTENT.test(state.precondition);
-    if (username && password && !state.loggedIn && wantsLogin) {
-      if (await attemptLogin(page, username, password, emit)) {
+    // Credentials come from the run form when the user supplied them; when
+    // the step itself quotes a pair ("log in with 'user' and 'secret'"),
+    // those embedded values drive the login — no form input required.
+    let loginUser = username;
+    let loginPass = password;
+    if ((!loginUser || !loginPass) && /log ?in|sign ?in/i.test(step)) {
+      const sv = stepValues(step);
+      if (sv.quoted.length >= 2) {
+        loginUser = loginUser || sv.quoted[0];
+        loginPass = loginPass || sv.quoted[sv.quoted.length - 1];
+      }
+    }
+    if (loginUser && loginPass && !state.loggedIn && wantsLogin) {
+      if (await attemptLogin(page, loginUser, loginPass, emit)) {
         state.loggedIn = true;
         return "application already open — signed in";
       }
