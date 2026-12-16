@@ -270,6 +270,18 @@ interface RunState {
   precondition: string;
 }
 
+/** Concrete test data written inside a step. The generated suites embed exact
+ *  values in the steps themselves ("Enter monthly income '45000'", "search
+ *  for 'HP laptop'"), so the runner reads them from the step text instead of
+ *  asking the user for generic amount/name inputs at run time. */
+function stepValues(step: string): { quoted: string[]; number: string | null } {
+  const quoted = [...step.matchAll(/["'‘’]([^"'‘’]{1,60})["'‘’]/g)]
+    .map((m) => m[1].trim())
+    .filter(Boolean);
+  const numberMatch = step.match(/\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\b/);
+  return { quoted, number: numberMatch ? numberMatch[0].replace(/,/g, "") : null };
+}
+
 /** A login is only attempted when the step or precondition actually asks for one. */
 const LOGIN_INTENT = /log ?in|sign ?in|login|authenticat|credentials|has access|logged[- ]in/i;
 
@@ -304,16 +316,20 @@ async function executeStep(
 
   // 2. Uploads
   if (/upload|attach/.test(s)) {
-    emit({ kind: "action", text: `Attaching file ${fileName}…` });
-    await page.setInputFiles("input[type=file]", fileName, { timeout: ACTION_TIMEOUT });
-    return `uploaded ${fileName}`;
+    const sv = stepValues(step);
+    const uploadPath = sv.quoted.find((q) => /\.(pdf|jpe?g|png|docx?|xlsx?|csv|txt)$/i.test(q)) ?? fileName;
+    emit({ kind: "action", text: `Attaching file ${uploadPath}…` });
+    await page.setInputFiles("input[type=file]", uploadPath, { timeout: ACTION_TIMEOUT });
+    return `uploaded ${uploadPath}`;
   }
 
   // 3. Field entry — fill EVERY field kind the step mentions, not just the first.
   if (/enter|fill|provide|input|type/.test(s)) {
     emit({ kind: "action", text: "Locating the form fields on the page…" });
+    const sv = stepValues(step);
     if (/invalid email|email format|not an email/.test(s)) {
-      return smartFill(page, /email/i, testEmail, "invalid email", "email");
+      const invalid = sv.quoted.find((q) => q.includes("@")) ?? testEmail;
+      return smartFill(page, /email/i, invalid, "invalid email", "email");
     }
 
     const filled: string[] = [];
@@ -324,33 +340,74 @@ async function executeStep(
     await tryFill(
       /full ?name|first name|last ?name|\bname\b/.test(s) && !/username/.test(s),
       "name",
-      () => smartFill(page, /full ?name|first name|last ?name|^name$/i, value(params, "fullName", "Test User"), "name"),
+      () =>
+        smartFill(
+          page,
+          /full ?name|first name|last ?name|^name$/i,
+          sv.quoted.find((q) => /^[A-Za-z][A-Za-z .'-]{1,59}$/.test(q)) ?? value(params, "fullName", "Test User"),
+          "name",
+        ),
     );
     await tryFill(
       /email|username|\buser\b/.test(s),
       "email/username",
-      () => smartFill(page, /email|username|user/i, username, "username", "email"),
+      () =>
+        smartFill(
+          page,
+          /email|username|user/i,
+          // Real credentials the user supplied beat demo data embedded in the step.
+          username || sv.quoted.find((q) => q.includes("@")) || sv.quoted[0] || "",
+          "username",
+          "email",
+        ),
     );
     await tryFill(
       /phone|mobile|contact/.test(s),
       "phone",
-      () => smartFill(page, /phone|mobile|tel/i, value(params, "phone", "+15550123456"), "phone number", "tel"),
+      () =>
+        smartFill(
+          page,
+          /phone|mobile|tel/i,
+          sv.quoted.find((q) => /^\+?[\d\s-]{8,15}$/.test(q)) ?? value(params, "phone", "+15550123456"),
+          "phone number",
+          "tel",
+        ),
     );
     await tryFill(
       /password|passcode/.test(s),
       "password",
-      () => smartFill(page, /password|passcode/i, password || "Test@1234", "password", "password"),
+      () =>
+        smartFill(
+          page,
+          /password|passcode/i,
+          // When a step quotes a username+password pair ("log in with
+          // 'user' and 'secret'"), the last quoted value is the password.
+          password ||
+            (/(username|user id|login)/.test(s) && sv.quoted.length >= 2
+              ? sv.quoted[sv.quoted.length - 1]
+              : "") ||
+            "Test@1234",
+          "password",
+          "password",
+        ),
     );
     await tryFill(
       /amount|value|price|quantity|loan|income/.test(s),
       "amount",
-      () => smartFill(page, /amount|value|price|quantity|income|loan/i, amount, "amount", "number"),
+      () =>
+        smartFill(
+          page,
+          /amount|value|price|quantity|income|loan/i,
+          sv.number ?? amount,
+          "amount",
+          "number",
+        ),
     );
 
     if (filled.length > 0) {
       return `filled ${filled.length} field${filled.length > 1 ? "s" : ""}: ${filled.join(", ")}`;
     }
-    return smartFill(page, /.*/, amount, "the field");
+    return smartFill(page, /.*/, sv.quoted[0] ?? sv.number ?? amount, "the field");
   }
 
   // 4. Clicks / submissions

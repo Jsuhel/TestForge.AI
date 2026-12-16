@@ -24,7 +24,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ExecutionReport } from "@/components/dashboard/ExecutionReport";
-import { detectPrerequisites } from "@/lib/automate";
+import { detectUserInputs } from "@/lib/automate";
 import type { PrerequisiteField } from "@/lib/automate";
 import type { RunLogLine, RunResult, StepResult } from "@/lib/runner";
 import type { TestCase } from "@/lib/types";
@@ -225,7 +225,7 @@ export function AutomationCard({
   // Prerequisites derive straight from the test case; the form resets when a
   // different row is automated (state adjusted during render, not in an effect).
   const fields = useMemo<PrerequisiteField[]>(
-    () => detectPrerequisites(testCase),
+    () => detectUserInputs(testCase),
     [testCase],
   );
   const formKey = `${testCase.id}::${testCase.title}`;

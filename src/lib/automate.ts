@@ -122,6 +122,24 @@ export function detectPrerequisites(tc: TestCase): PrerequisiteField[] {
   return unique.map((key) => ({ key, ...FIELD_LABELS[key] }));
 }
 
+/** Inputs only the USER can genuinely know: where the app lives and real
+ *  login credentials. Everything else a run needs (amounts, names, search
+ *  terms, file numbers…) is already written INTO the test case steps by the
+ *  generator — the runner reads it from there, so the run form stays minimal
+ *  and every field on it is self-explanatory. */
+export function detectUserInputs(tc: TestCase): PrerequisiteField[] {
+  const stepsText = tc.steps.join(" ").toLowerCase();
+  const contextText = [tc.title, tc.precondition, tc.expectedResult].join(" ").toLowerCase();
+
+  const keys = ["url"];
+  if (/log ?in|sign ?in|login|authenticat|credentials|user account|register/.test(`${contextText} ${stepsText}`)) {
+    keys.push("username", "password");
+  } else if (/\bemail\b|username/.test(stepsText)) {
+    keys.push("username");
+  }
+  return [...new Set(keys)].map((key) => ({ key, ...FIELD_LABELS[key] }));
+}
+
 // ---------------------------------------------------------------------------
 // Built-in Playwright script synthesizer (no API key required)
 // ---------------------------------------------------------------------------
@@ -238,13 +256,18 @@ function paramsBlock(keys: string[], params: Record<string, string>): string[] {
   });
 }
 
+/** Every data constant the step-mapping code may reference — declared
+ *  unconditionally so a step that fills an amount never references a
+ *  variable the prerequisites block happened to omit. */
+const ALL_DATA_KEYS = ["url", "username", "password", "fullName", "phone", "amount", "testEmail", "fileName"];
+
 export function builtinPlaywrightScript(
   tc: TestCase,
   params: Record<string, string>,
 ): string {
-  const fields = detectPrerequisites(tc);
-  const keys = fields.map((f) => f.key);
-  const hasLogin = keys.includes("username") && keys.includes("password");
+  const keys = ALL_DATA_KEYS;
+  const detected = detectPrerequisites(tc).map((f) => f.key);
+  const hasLogin = detected.includes("username") && detected.includes("password");
 
   const stepCode = tc.steps.flatMap((step, i) => stepToCode(step, i));
 

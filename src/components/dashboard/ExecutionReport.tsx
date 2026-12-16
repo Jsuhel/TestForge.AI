@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import ExcelJS from "exceljs";
 import { CheckCircle2, XCircle, MinusCircle, Download, FileText, Timer, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RunResult, StepResult } from "@/lib/runner";
@@ -86,6 +87,110 @@ function downloadReport(tc: TestCase, run: RunResult) {
   URL.revokeObjectURL(url);
 }
 
+/** Build the Excel execution report: one row per step with its screenshot
+ *  embedded right beside it — the QA-team deliverable with the full visual
+ *  record of the run, downloadable in one click. */
+async function downloadExcelReport(tc: TestCase, run: RunResult) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "TestForge AI";
+  workbook.created = new Date();
+  const sheet = workbook.addWorksheet("Execution Report");
+
+  // ── Title + run metadata ──
+  sheet.mergeCells("A1:E1");
+  const title = sheet.getCell("A1");
+  title.value = "TestForge AI — Test Execution Report";
+  title.font = { bold: true, size: 14, color: { argb: "FF1F4E79" } };
+  sheet.getRow(1).height = 22;
+
+  const meta: Array<[string, string]> = [
+    ["Test Case", `${tc.id} — ${tc.summary || tc.title}`],
+    ["Requirement", tc.requirementId],
+    ["Overall Result", run.overall === "passed" ? "PASSED" : "FAILED"],
+    ["Target / Browser", `${run.url} • ${run.browser} (${run.headed ? "headed" : "headless"})`],
+    ["Duration", `${(run.durationMs / 1000).toFixed(1)}s — ${run.steps.filter((s) => s.status === "passed").length} passed, ${run.steps.filter((s) => s.status === "failed").length} failed, ${run.steps.filter((s) => s.status === "skipped").length} skipped`],
+    ["Generated", new Date().toLocaleString()],
+  ];
+  meta.forEach(([label, value], i) => {
+    const row = sheet.getRow(2 + i);
+    row.getCell(1).value = label;
+    row.getCell(1).font = { bold: true, size: 10, color: { argb: "FF64748B" } };
+    sheet.mergeCells(row.getCell(2).fullAddress.address, row.getCell(5).fullAddress.address);
+    const cell = row.getCell(2);
+    cell.value = value;
+    cell.font = {
+      size: 10,
+      bold: label === "Overall Result",
+      color: label === "Overall Result" ? { argb: run.overall === "passed" ? "FF16A34A" : "FFDC2626" } : undefined,
+    };
+  });
+
+  // ── Step table header ──
+  const headerRowIndex = meta.length + 3; // one blank row after metadata
+  const header = sheet.getRow(headerRowIndex);
+  ["#", "Status", "Step", "Detail", "Screenshot"].forEach((h, i) => {
+    const cell = header.getCell(i + 1);
+    cell.value = h;
+    cell.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 10 };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F4E79" } };
+    cell.alignment = { vertical: "middle", horizontal: "center" };
+  });
+  header.height = 20;
+
+  // ── One row per step, screenshot anchored in column E ──
+  const STATUS_COLOR: Record<StepResult["status"], string> = {
+    passed: "FF16A34A",
+    failed: "FFDC2626",
+    skipped: "FF64748B",
+  };
+  for (let i = 0; i < run.steps.length; i++) {
+    const s = run.steps[i];
+    const row = sheet.getRow(headerRowIndex + 1 + i);
+    row.getCell(1).value = s.index + 1;
+    row.getCell(2).value = s.status === "passed" ? "PASS" : s.status === "failed" ? "FAIL" : "SKIP";
+    row.getCell(2).font = { bold: true, size: 10, color: { argb: STATUS_COLOR[s.status] } };
+    row.getCell(3).value = s.step;
+    row.getCell(4).value = s.detail;
+    for (const c of [1, 3, 4]) {
+      row.getCell(c).alignment = { vertical: "top", wrapText: true };
+      row.getCell(c).font = { ...row.getCell(c).font, size: 10 };
+    }
+    // Screenshot — embedded image beside the step text (1280×800 → 460×288).
+    if (s.screenshot) {
+      try {
+        const imgId = workbook.addImage({
+          base64: `data:image/jpeg;base64,${s.screenshot}`,
+          extension: "jpeg",
+        });
+        sheet.addImage(imgId, {
+          tl: { col: 4, row: headerRowIndex + i },
+          ext: { width: 460, height: 288 },
+        });
+        row.height = 232; // image height + a little padding
+      } catch {
+        // corrupt frame — the text record still stands
+      }
+    }
+  }
+
+  sheet.getColumn(1).width = 5;
+  sheet.getColumn(2).width = 9;
+  sheet.getColumn(3).width = 46;
+  sheet.getColumn(4).width = 52;
+  sheet.getColumn(5).width = 70;
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${tc.id}_Execution_Report.xlsx`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 /** A failed step with its error description and the screenshot of exactly
  *  where the logic broke — the heart of the report. */
 function FailureBlock({ step }: { step: StepResult }) {
@@ -167,17 +272,30 @@ export function ExecutionReport({ testCase, runResult }: ExecutionReportProps) {
             </p>
           </div>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          onClick={() => downloadReport(testCase, runResult)}
-          className="shrink-0"
-          title="Download the full report with failure screenshots as a single HTML file"
-        >
-          <Download className="h-3.5 w-3.5" />
-          Download Report
-        </Button>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => void downloadExcelReport(testCase, runResult)}
+            className="shrink-0"
+            title="Download the execution report as Excel — every step with its screenshot embedded"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Excel (with screenshots)
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => downloadReport(testCase, runResult)}
+            className="shrink-0"
+            title="Download the full report with failure screenshots as a single HTML file"
+          >
+            <Download className="h-3.5 w-3.5" />
+            HTML
+          </Button>
+        </div>
       </div>
 
       {/* Failures — description + the screenshot of where the logic broke */}
