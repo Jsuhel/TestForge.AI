@@ -4,7 +4,7 @@
 // throws before any of our own graceful-error code can run. With the lazy
 // import, the route module loads cleanly everywhere and Playwright is only
 // touched when a real browser launch is actually attempted.
-import type { Locator, Page } from "playwright";
+import type { CDPSession, Locator, Page } from "playwright";
 import type { TestCase } from "./types";
 
 export interface StepResult {
@@ -36,7 +36,9 @@ export type RunEvent =
   | { type: "step-start"; index: number; total: number; step: string }
   | { type: "step-result"; result: StepResult }
   | { type: "done"; result: RunResult }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /** Live screencast frame from the headless cloud browser (base64 JPEG). */
+  | { type: "frame"; data: string };
 
 const ACTION_TIMEOUT = 8_000;
 
@@ -458,6 +460,44 @@ export async function runTestCase(
     })();
     emit({ kind: "info", text: "New page opened (1280×800) — watching for errors…" });
 
+    // Live view: screencast the headless cloud browser over CDP so the
+    // dashboard shows what the browser is doing WHILE it does it — the
+    // headless run becomes watchable in real time, like a local headed run.
+    // Best-effort: a cloud that rejects screencast still runs normally.
+    let screencastSession: CDPSession | null = null;
+    if (usingRemote) {
+      try {
+        screencastSession = await context.newCDPSession(page);
+        let lastFrameAt = 0;
+        screencastSession.on("Page.screencastFrame", (event) => {
+          const now = Date.now();
+          if (now - lastFrameAt < 350) {
+            // Too soon — ack without forwarding so the browser keeps flowing.
+            void screencastSession
+              ?.send("Page.screencastFrameAck", { sessionId: event.sessionId })
+              .catch(() => undefined);
+            return;
+          }
+          lastFrameAt = now;
+          onEvent?.({ type: "frame", data: event.data });
+          void screencastSession
+            ?.send("Page.screencastFrameAck", { sessionId: event.sessionId })
+            .catch(() => undefined);
+        });
+        await screencastSession.send("Page.startScreencast", {
+          format: "jpeg",
+          quality: 60,
+          maxWidth: 1280,
+          maxHeight: 800,
+          everyNthFrame: 1,
+        });
+        emit({ kind: "info", text: "Live view is on — watch the browser work in the panel above the console." });
+      } catch {
+        screencastSession = null;
+        emit({ kind: "info", text: "Live view is unavailable on this browser — following along via the steps below." });
+      }
+    }
+
     // If the visible window dies mid-run (crash, user closed it), say so once
     // instead of letting every later step fail with an opaque "Target closed".
     let browserDisconnected = false;
@@ -585,6 +625,7 @@ export async function runTestCase(
 
     emit({ kind: "info", text: "Closing the browser…" });
     intentionalClose = true;
+    await screencastSession?.send("Page.stopScreencast").catch(() => undefined);
     await context.close();
 
     return {

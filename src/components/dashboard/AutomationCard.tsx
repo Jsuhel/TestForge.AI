@@ -46,6 +46,8 @@ export interface AutomationCardProps {
   runError?: string | null;
   /** Live activity lines streamed from the runner while the test executes. */
   runLogs?: RunLogLine[];
+  /** Latest screencast frame of the headless cloud browser (base64 JPEG). */
+  liveFrame?: string | null;
   onClose: () => void;
 }
 
@@ -193,6 +195,7 @@ export function AutomationCard({
   runResult,
   runError,
   runLogs = [],
+  liveFrame = null,
   onClose,
 }: AutomationCardProps) {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -521,6 +524,28 @@ export function AutomationCard({
                     ? `A browser window is open on your desktop — watch it perform each step of ${testCase.id}, with a short pause between actions. Everything is also narrated live below.`
                     : `Browser is executing the steps of ${testCase.id} in the background — every action is narrated live below.`}
               </span>
+            </div>
+          )}
+
+          {/* Live view — the headless cloud browser streamed frame by frame,
+              so a serverless run is as watchable as a local headed one. */}
+          {(running || runResult) && liveFrame && (
+            <div className="overflow-hidden rounded-lg border border-blue-500/20 bg-zinc-950">
+              <div className="flex items-center gap-2 border-b border-blue-500/20 bg-blue-950/30 px-3 py-1.5 text-[11px] text-blue-300">
+                <span className="relative flex h-2 w-2">
+                  {running && (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-60" />
+                  )}
+                  <span className={`relative inline-flex h-2 w-2 rounded-full ${running ? "bg-red-500" : "bg-zinc-500"}`} />
+                </span>
+                {running ? "LIVE — headless cloud browser (watch it work)" : "Last frame of the run"}
+              </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`data:image/jpeg;base64,${liveFrame}`}
+                alt={running ? "Live view of the automated browser" : "Final view of the automated browser"}
+                className="w-full"
+              />
             </div>
           )}
 

@@ -67,6 +67,8 @@ export default function DashboardPage() {
   const [automationError, setAutomationError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
+  /** Latest live screencast frame from the headless cloud browser (base64 JPEG). */
+  const [runFrame, setRunFrame] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [runLogs, setRunLogs] = useState<RunLogLine[]>([]);
 
@@ -485,6 +487,7 @@ export default function DashboardPage() {
     setRunError(null);
     setRunResult(null);
     setRunLogs([]);
+    setRunFrame(null);
 
     try {
       const response = await fetch("/api/run", {
@@ -522,6 +525,7 @@ export default function DashboardPage() {
             line?: RunLogLine;
             result?: RunResult;
             message?: string;
+            data?: string;
           };
           try {
             event = JSON.parse(line);
@@ -529,7 +533,9 @@ export default function DashboardPage() {
             continue;
           }
 
-          if (event.type === "log" && event.line) {
+          if (event.type === "frame" && event.data) {
+            setRunFrame(event.data);
+          } else if (event.type === "log" && event.line) {
             const entry = event.line;
             setRunLogs((logs) => [...logs, entry]);
           } else if (event.type === "done" && event.result) {
@@ -846,6 +852,7 @@ export default function DashboardPage() {
                 runResult={runResult}
                 runError={runError}
                 runLogs={runLogs}
+                liveFrame={runFrame}
                 onClose={() => {
                   setAutomationTc(null);
                   setAutomationScript(null);
