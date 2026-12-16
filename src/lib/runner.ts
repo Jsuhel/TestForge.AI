@@ -300,9 +300,22 @@ async function executeStep(
   const testEmail = value(params, "testEmail", "not-an-email@@invalid");
   const fileName = value(params, "fileName", "./sample.pdf");
 
+  // Observation steps must be classified BEFORE clicks: a step like "Verify
+  // matching products are displayed in the search results" merely MENTIONS
+  // "search", and "confirm the home page loads" mentions "confirm" — running
+  // those as clicks navigates randomly and derails the flow. Generated steps
+  // open with their action verb, so a leading verify/observe/confirm is a
+  // check, never an action.
+  const isObservation =
+    /^(?:verify|observe|check|review|note|wait|confirm)\b/.test(s) ||
+    /observe|verify|note|repeat|review|wait/.test(s);
+
   // 1. Navigation — the application is already open (runTestCase loads the URL
   //    before step 1), so these steps only retry sign-in when one is implied.
-  if (/navigate|access the application|open the app|go to/.test(s)) {
+  if (
+    /navigate|access the application|open the app|go to/.test(s) ||
+    /^open\b.*\b(?:application|app|site|website|portal|url|page)\b/.test(s)
+  ) {
     const wantsLogin = LOGIN_INTENT.test(step) || LOGIN_INTENT.test(state.precondition);
     // Credentials come from the run form when the user supplied them; when
     // the step itself quotes a pair ("log in with 'user' and 'secret'"),
@@ -336,7 +349,9 @@ async function executeStep(
   }
 
   // 3. Field entry — fill EVERY field kind the step mentions, not just the first.
-  if (/enter|fill|provide|input|type/.test(s)) {
+  //    A step leading with "Search for 'x'" is field entry too (the submit is
+  //    its own following step in generated suites).
+  if (/enter|fill|provide|input|type|^search\b/.test(s)) {
     emit({ kind: "action", text: "Locating the form fields on the page…" });
     const sv = stepValues(step);
     if (/invalid email|email format|not an email/.test(s)) {
@@ -422,19 +437,31 @@ async function executeStep(
     return smartFill(page, /.*/, sv.quoted[0] ?? sv.number ?? amount, "the field");
   }
 
-  // 4. Clicks / submissions
-  if (/submit|click|press|tap|confirm|register|apply|search/.test(s)) {
-    emit({ kind: "action", text: "Clicking the primary action button…" });
-    await smartClickSubmit(page);
-    await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
-    return "clicked the primary action button";
-  }
-
-  // 5. Observation / waiting steps
-  if (/observe|verify|note|repeat|review|wait/.test(s)) {
+  // 4. Observation / waiting steps (checked BEFORE clicks — see the note at
+  //    the top of executeStep).
+  if (isObservation) {
     emit({ kind: "action", text: "Waiting for the page to settle…" });
     await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
     return "page settled — ready to verify";
+  }
+
+  // 5. Clicks / submissions
+  if (/submit|click|press|tap|confirm|register|apply|search/.test(s)) {
+    emit({ kind: "action", text: "Clicking the primary action button…" });
+    try {
+      await smartClickSubmit(page);
+      await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+      return "clicked the primary action button";
+    } catch (error) {
+      // No recognized button — many search-style forms submit on Enter in the
+      // just-filled field, so try that before declaring the step dead.
+      await page.keyboard.press("Enter");
+      await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+      if (error instanceof StepNotApplicableError) {
+        return "submitted by pressing Enter (no dedicated action button)";
+      }
+      throw error;
+    }
   }
 
   return "no direct action mapped — information step";
@@ -604,9 +631,32 @@ export async function runTestCase(
     const startUrl = value(params, "url", "https://example.com");
     emit({ kind: "action", text: `Opening ${startUrl}…` });
     try {
-      await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      const open = async () =>
+        page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      let response = await open();
+      // Datacenter-blocked targets often 5xx once and serve on retry — one
+      // extra attempt is cheap and saves runs that would otherwise die.
+      if (response && response.status() >= 500) {
+        emit({ kind: "info", text: `The site answered ${response.status()} — retrying once…` });
+        response = await open();
+      }
+      // An explicit bot-wall (Robot Check / captcha / access denied) is not a
+      // TestForge failure and no selector magic will fix it — say so plainly.
+      const title = (await page.title().catch(() => "")) ?? "";
+      const headText = await page
+        .locator("body")
+        .innerText({ timeout: 3_000 })
+        .then((t) => t.slice(0, 400))
+        .catch(() => "");
+      if (/robot check|captcha|are you a human|access denied|too many requests|service unavailable|unavailable for legal reasons/i.test(`${title} ${headText}`)) {
+        throw new RunError(
+          `The target site blocked the automated browser (bot protection — "${title.slice(0, 60) || "503"}"). ` +
+            "Big retail sites (Amazon, Flipkart, …) refuse datacenter IPs. Run this test locally with `npm run dev` + \"Watch it live\", or point it at a test-friendly URL.",
+        );
+      }
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
     } catch (error) {
+      if (error instanceof RunError) throw error;
       throw new RunError(friendlyError(error, "the application"));
     }
     emit({ kind: "success", text: `${startUrl} is open` });
