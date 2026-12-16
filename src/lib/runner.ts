@@ -615,7 +615,16 @@ export async function runTestCase(
     });
     page.on("console", (message) => {
       if (message.type() === "error" && reportedPageErrors++ < 8) {
-        emit({ kind: "error", text: `Console: ${message.text().slice(0, 160)}` });
+        const text = message.text();
+        // Sub-resource network noise (ads/telemetry images answering 503,
+        // connection resets, policy warnings) reads like a run failure in the
+        // live console but has no bearing on the steps — a genuinely broken
+        // page shows up in the step results themselves. Keep real JS errors.
+        if (/^failed to load resource/i.test(text) || /permissions? policy/i.test(text)) {
+          reportedPageErrors--; // not counted against the real-error budget
+          return;
+        }
+        emit({ kind: "error", text: `Console: ${text.slice(0, 160)}` });
       }
     });
 
