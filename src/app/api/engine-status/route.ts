@@ -1,4 +1,4 @@
-import { aiCredentialsPresent, getAIClient, AI_MODEL } from "@/lib/model";
+import { aiCredentialsPresent, getAIClient, AI_BASE_URL, AI_MODEL } from "@/lib/model";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -85,10 +85,10 @@ export async function GET() {
     probeOpenRouter(),
   ]);
 
-  // The base URL decides WHERE the SDK sends requests — missing it sends a
-  // Z.AI token to api.anthropic.com, which 401s and silently degrades to the
-  // rule engine. Presence (not value) is all the diagnostics need.
-  const baseUrl = process.env.ANTHROPIC_BASE_URL?.trim() ?? null;
+  // The base URL decides WHERE the SDK sends requests. This is the RESOLVED
+  // value (env override, else the Z.AI default for AUTH_TOKEN setups) — the
+  // host shows which endpoint is actually in play without leaking anything.
+  const baseUrl = AI_BASE_URL ?? null;
 
   return Response.json({
     aiConfigured: aiCredentialsPresent(),

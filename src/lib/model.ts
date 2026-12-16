@@ -5,15 +5,35 @@ import type Anthropic from "@anthropic-ai/sdk";
  * requirement analysis, test case generation, Playwright script
  * generation and the project chat.
  *
+ * Z.AI GLM is this app's documented primary provider (.env.example Option A)
+ * and authenticates with ANTHROPIC_AUTH_TOKEN. When such a token is present
+ * WITHOUT an explicit base URL it is meant for Z.AI — default the endpoint
+ * and model accordingly, otherwise the token silently goes to
+ * api.anthropic.com, 401s, and the whole pipeline degrades to the rule
+ * engine (this exact outage happened twice on Vercel). Explicit
+ * ANTHROPIC_BASE_URL / TESTFORGE_MODEL / ANTHROPIC_API_KEY always win.
+ */
+const ZAI_ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic";
+const zaiStyleByDefault =
+  Boolean(process.env.ANTHROPIC_AUTH_TOKEN) &&
+  !process.env.ANTHROPIC_API_KEY &&
+  !process.env.ANTHROPIC_BASE_URL;
+
+/** Effective endpoint the SDK sends requests to (undefined = SDK default). */
+export const AI_BASE_URL =
+  process.env.ANTHROPIC_BASE_URL?.trim() ||
+  (zaiStyleByDefault ? ZAI_ANTHROPIC_BASE_URL : undefined);
+
+/**
  * Resolution order:
  *   1. TESTFORGE_MODEL                — explicit override for this app
  *   2. ANTHROPIC_DEFAULT_OPUS_MODEL   — opus-tier mapping (e.g. glm-5.2 on Z.AI)
- *   3. "claude-opus-5"                — first-party Anthropic default
+ *   3. glm-5-turbo on Z.AI-style setups, else "claude-opus-5"
  */
 export const AI_MODEL =
   process.env.TESTFORGE_MODEL ??
   process.env.ANTHROPIC_DEFAULT_OPUS_MODEL ??
-  "claude-opus-5";
+  (zaiStyleByDefault ? "glm-5-turbo" : "claude-opus-5");
 
 /** OpenRouter default — GLM 5.3 (free tier), matching the primary engine.
  *  The old gemini flash fallbacks are gone from OpenRouter (2.5-flash was
@@ -53,7 +73,13 @@ export function aiCredentialsPresent(): boolean {
 export async function getAIClient(): Promise<Anthropic> {
   const { default: AnthropicClient } = await import("@anthropic-ai/sdk");
   const timeout = Number(process.env.API_TIMEOUT_MS) || undefined;
-  return new AnthropicClient(timeout ? { timeout } : {});
+  // Pass the resolved base URL explicitly instead of relying on the SDK's
+  // own env lookup, so the Z.AI default above applies on hosts where
+  // ANTHROPIC_BASE_URL was never configured.
+  return new AnthropicClient({
+    ...(timeout ? { timeout } : {}),
+    ...(AI_BASE_URL ? { baseURL: AI_BASE_URL } : {}),
+  });
 }
 
 interface OpenRouterQuotaInfo {
