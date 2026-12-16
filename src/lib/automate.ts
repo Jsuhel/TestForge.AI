@@ -326,6 +326,8 @@ export async function claudePlaywrightScript(
     "- When credentials are among the prerequisites, perform the login right after the goto — do not wait for a step that mentions it.",
     "- Map EVERY manual step, in order, to a numbered comment `// Step N: <short step summary>` followed by its commands — no step skipped, none invented.",
     "- Prefer role-based and label-based locators (getByRole, getByLabel, getByPlaceholder, getByTestId); use resilient CSS only as a last resort. Never use brittle selectors like nth-child chains or generated class hashes.",
+    "- Use the supplied prerequisite values VERBATIM in fill()/selectOption() calls — concrete data, never placeholders like \"test\" or \"value\".",
+    "- Honesty over hallucination: when a step references UI that cannot be inferred from the test case, write the closest resilient locator WITH a `// TODO: adjust to your app` comment — never invent screens, fields or flows the test case does not describe.",
     "- Never use page.waitForTimeout(). Wait for concrete things: await expect(locator).toBeVisible(), toHaveURL, toHaveText, or page.waitForLoadState.",
     "- Assert only what the stated expected result claims — nothing stronger, nothing weaker.",
     "- The script must compile with strict TypeScript and pass `npx playwright test` as-is.",

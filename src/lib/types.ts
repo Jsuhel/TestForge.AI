@@ -41,6 +41,10 @@ export interface RequirementAnalysis {
   requirements: ExtractedRequirement[];
   userJourneys: UserJourney[];
   stats: AnalysisStats;
+  /** Leading portion of the extracted document text (capped). Downstream
+   *  steps — test generation, chat — quote the actual FSD instead of relying
+   *  solely on this condensed analysis. */
+  documentExcerpt?: string;
 }
 
 /** One turn in the FSD chat — shared by the UI card and the chat API. */

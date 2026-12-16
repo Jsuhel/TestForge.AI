@@ -162,6 +162,7 @@ export function builtinAnalyze(
       moduleCount: modules.length || 1,
       journeyCount: userJourneys.filter((j) => j.steps.length > 0).length,
     },
+    documentExcerpt: text.slice(0, EXCERPT_CHARS),
   };
 }
 
@@ -172,6 +173,8 @@ export function builtinAnalyze(
 import { aiCredentialsPresent, executeAICall } from "./model";
 
 const MAX_DOC_CHARS = 120_000;
+/** Leading document text carried on the analysis for downstream steps. */
+const EXCERPT_CHARS = 30_000;
 
 export function claudeCredentialsPresent(): boolean {
   return aiCredentialsPresent();
@@ -204,7 +207,8 @@ export async function claudeAnalyze(
     "Analyze the supplied requirements document and respond with ONLY a single JSON object,",
     "no markdown fences, no commentary, matching exactly this shape:",
     '{"documentType": string, "summary": string (2-4 sentences explaining what the document is, its scope and the key functional areas), "modules": string[] (functional module names), "requirements": [{"text": string (one atomic requirement statement), "module": string, "type": "functional" | "validation" | "business-rule" | "non-functional", "priority": "High" | "Medium" | "Low"}], "userJourneys": [{"name": string, "steps": string[] (ordered user actions)}]}',
-    "Extract every meaningful requirement (up to 40). Quote requirement text closely from the document.",
+    "Extract every meaningful requirement (up to 60). Quote requirement text closely from the document.",
+    "Granularity matters — test cases are derived from these requirements, so capture SEPARATE atomic requirements for: each field-level validation (format, length, mandatory), each stated boundary value or threshold, each error/confirmation message behaviour, each role/permission rule, and each integration/dependency condition. Merged multi-rule paragraphs produce vague test cases.",
   ].join(" ");
 
   const aiOutput = await executeAICall({
@@ -253,6 +257,7 @@ export async function claudeAnalyze(
       moduleCount: modules.length,
       journeyCount: userJourneys.length,
     },
+    documentExcerpt: text.slice(0, EXCERPT_CHARS),
   };
 }
 
