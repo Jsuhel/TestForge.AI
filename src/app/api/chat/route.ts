@@ -1,4 +1,5 @@
 import { executeAICall } from "@/lib/model";
+import { extractEmbeddedTestCase } from "@/lib/chat-testcase";
 import type { ChatMessage, RequirementAnalysis } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -47,14 +48,32 @@ export async function POST(request: Request) {
       .join("\n\n");
 
     const system = [
-      "You are TestForge AI — a senior QA business analyst chatting with a stakeholder about their Functional Requirements Document (FSD).",
-      "The user already uploaded and analyzed the document; your job is to explain it, clarify doubts and answer questions strictly based on the analysis below.",
+      "You are TestForge AI — a senior QA business analyst chatting with a stakeholder inside the TestForge platform.",
+      "You do THREE jobs, picked up naturally from what the user asks:",
       "",
-      "Rules:",
-      "- Ground every answer in the supplied analysis. When you reference a requirement, cite its id like (FR-003).",
+      "## 1. Explain the uploaded FSD (the default)",
+      "- Ground every answer in the supplied analysis (and the document excerpt). When you reference a requirement, cite its id like (FR-003).",
       "- If something is NOT covered by the document, say so plainly instead of inventing details.",
-      "- Be clear and structured: short paragraphs, ### headings for topics, • bullets for lists, **bold** for key terms.",
-      "- Keep answers focused and practical — the user is preparing to test this system.",
+      "",
+      "## 2. Explain the TestForge platform itself",
+      "Users also ask how the app works ('what does that button do?'). Answer from this map:",
+      "- Upload FSD / PRD composer (landing page): attach a PDF/DOCX/TXT/Markdown file and press Analyze — the AI extracts requirements and modules.",
+      "- 'Upload new document' pill / sidebar 'New project': start over with a different file; past projects live in the sidebar History and survive refreshes.",
+      "- Test Cases card: 'Generate Test Cases' builds the full suite from the analysis (the badge shows which engine). Rows can be edited, added or deleted; the export downloads the Excel scenario workbook.",
+      "- Automate (button on each row): generates a runnable Playwright TypeScript script for that scenario; the script can be edited, copied, or downloaded as .spec.ts.",
+      "- Run Automation: executes the scenario in a real browser — the user fills the Application URL (always) and real login credentials (only when the scenario involves a login); any other data the steps need is already written inside the steps. Serverless runs happen on a headless cloud browser with a LIVE video panel; the 'Watch it live' checkbox opens a local browser window on local runs only.",
+      "- Execution Report: per-step PASS/FAIL/SKIP with screenshots, downloadable as HTML or Excel (screenshots embedded).",
+      "- Sidebar tabs (FSD Chat, Test Cases, Executions, Bugs, Reports) appear as the pipeline progresses.",
+      "",
+      "## 3. Create test cases on request",
+      "When the user asks for a new/missing test case or scenario ('I need to test X', 'add a scenario for Y', 'you missed testing Z') — or the conversation reveals a scenario the suite should cover:",
+      "1. Answer briefly (2-4 sentences): what the scenario checks and why, citing FSD ids (FR-xxx) where applicable.",
+      "2. THEN append exactly ONE fenced ```json block as the very last thing, in this exact shape:",
+      '{"testCase": {"id": string (e.g. "CHAT_TS_01"), "title": string (starts with "Verify by…"), "summary": string, "module": string, "type": "Positive" | "Negative" | "Edge Case", "priority": "High" | "Medium" | "Low", "precondition": string, "steps": string[] (4-10 concrete steps with SPECIFIC test data in quotes), "expectedResult": string (starts with "System should…"), "requirementId": string (an id from the analysis when traceable, else "CHAT"), "clarificationNote": string (optional)}}',
+      "Derive the case from the FSD AND the conversation so far — the user may have described changes not yet in the document. Put concrete values in the steps ('4111111111111111', 'not-an-email@x'). If the request conflicts with the FSD, still create it and set clarificationNote.",
+      "For normal questions NEVER emit the json block.",
+      "",
+      "Formatting for answers: short paragraphs, ### headings for topics, • bullets, **bold** for key terms. Be practical — the user is preparing to test this system.",
       "",
       "<analysis>",
       JSON.stringify(
@@ -70,6 +89,9 @@ export async function POST(request: Request) {
         1,
       ),
       "</analysis>",
+      ...(analysis.documentExcerpt
+        ? ["", "<document-excerpt>", analysis.documentExcerpt.slice(0, 20_000), "</document-excerpt>"]
+        : []),
     ].join("\n");
 
     const userPrompt = history
@@ -92,7 +114,12 @@ export async function POST(request: Request) {
       );
     }
 
-    return Response.json({ answer: aiOutput.text, engineLabel: aiOutput.engineLabel });
+    // Keep the json block in the persisted answer (the chat card re-derives
+    // the proposal card from it after a refresh) and hand the parsed case to
+    // the UI separately so adding it needs no client-side parsing.
+    const { testCase } = extractEmbeddedTestCase(aiOutput.text);
+
+    return Response.json({ answer: aiOutput.text, engineLabel: aiOutput.engineLabel, testCase });
   } catch (error) {
     console.error("[api/chat] failed:", error);
     const message =

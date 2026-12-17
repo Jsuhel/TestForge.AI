@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Send, Loader2, User, MessageCircle, AlertCircle } from "lucide-react";
+import { Bot, Send, Loader2, User, MessageCircle, AlertCircle, ListPlus, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RichText } from "@/components/ui/rich-text";
-import type { ChatMessage, RequirementAnalysis } from "@/lib/types";
+import { extractEmbeddedTestCase } from "@/lib/chat-testcase";
+import type { ChatMessage, RequirementAnalysis, TestCase } from "@/lib/types";
 
 export interface FSDChatCardProps {
   analysis: RequirementAnalysis;
@@ -16,21 +17,25 @@ export interface FSDChatCardProps {
   initialEngineLabel?: string | null;
   /** Notifies the parent of the serving engine so it persists with the session. */
   onEngineLabelChange?: (label: string) => void;
+  /** A chat-authored test case the user accepted — lands in the suite. */
+  onAddTestCase?: (tc: TestCase) => void;
 }
 
 /** Starter questions shown before the first message is sent. */
 const SUGGESTIONS = [
   "Explain this FSD in simple words",
   "What are the high-priority requirements?",
-  "Which modules have validation rules?",
-  "What user journeys does the document describe?",
+  "I need to test a missing scenario — create a test case for it",
+  "What does the Automate button do?",
 ];
 
-export function FSDChatCard({ analysis, messages, onMessagesChange, initialEngineLabel, onEngineLabelChange }: FSDChatCardProps) {
+export function FSDChatCard({ analysis, messages, onMessagesChange, initialEngineLabel, onEngineLabelChange, onAddTestCase }: FSDChatCardProps) {
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [engineLabel, setEngineLabel] = useState<string | null>(initialEngineLabel ?? null);
+  /** Ids of chat-authored cases already added to the suite. */
+  const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -137,7 +142,7 @@ export function FSDChatCard({ analysis, messages, onMessagesChange, initialEngin
             </div>
             <p className="text-sm text-zinc-400 max-w-md mx-auto">
               Any doubts about <span className="text-zinc-200 font-medium">{analysis.documentName}</span>?
-              Ask and the AI will explain the FSD — requirements, rules, flows — directly from the analysis.
+              Ask about the FSD, how the app works — or say <span className="text-zinc-200 font-medium">&ldquo;I need to test this scenario&rdquo;</span> and the bot writes the test case for you.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               {SUGGESTIONS.map((s) => (
@@ -167,23 +172,15 @@ export function FSDChatCard({ analysis, messages, onMessagesChange, initialEngin
               </div>
             </div>
           ) : (
-            <div key={i} className="flex justify-start">
-              <div className="flex max-w-[92%] items-start gap-2.5">
-                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-800">
-                  <Bot className="h-3.5 w-3.5 text-zinc-400" />
-                </div>
-                <div className="rounded-2xl rounded-tl-sm bg-zinc-800/60 px-4 py-2.5 text-sm text-zinc-300">
-                  {m.content ? (
-                    <RichText text={m.content} />
-                  ) : (
-                    <span className="flex items-center gap-2 text-zinc-500">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Thinking…
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
+            <AssistantMessage
+              key={i}
+              content={m.content}
+              added={addedIds}
+              onAdd={(tc) => {
+                onAddTestCase?.(tc);
+                setAddedIds((prev) => new Set(prev).add(tc.id));
+              }}
+            />
           ),
         )}
       </div>
@@ -205,7 +202,7 @@ export function FSDChatCard({ analysis, messages, onMessagesChange, initialEngin
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
             rows={1}
-            placeholder="Ask anything about this FSD… (Enter to send)"
+            placeholder="Ask about the FSD, the app, or request a new test case… (Enter to send)"
             className="max-h-32 min-h-[2.75rem] flex-1 resize-none rounded-xl border border-zinc-700/70 bg-zinc-800/40 px-4 py-2.5 text-sm text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-500/60 focus:outline-none focus:ring-1 focus:ring-zinc-400/40"
           />
           <Button
@@ -223,6 +220,80 @@ export function FSDChatCard({ analysis, messages, onMessagesChange, initialEngin
               <Send className="h-4 w-4" />
             )}
           </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** An assistant turn: the rendered answer plus, when the model proposed a
+ *  test case, a proposal card with an Add-to-suite button. The proposal is
+ *  re-derived from the persisted message content, so it survives refreshes. */
+function AssistantMessage({
+  content,
+  added,
+  onAdd,
+}: {
+  content: string;
+  added: Set<string>;
+  onAdd: (tc: TestCase) => void;
+}) {
+  const { clean, testCase } = content ? extractEmbeddedTestCase(content) : { clean: "", testCase: null };
+
+  return (
+    <div className="flex justify-start">
+      <div className="flex max-w-[92%] items-start gap-2.5">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-800">
+          <Bot className="h-3.5 w-3.5 text-zinc-400" />
+        </div>
+        <div className="min-w-0">
+          <div className="rounded-2xl rounded-tl-sm bg-zinc-800/60 px-4 py-2.5 text-sm text-zinc-300">
+            {clean ? (
+              <RichText text={clean} />
+            ) : (
+              <span className="flex items-center gap-2 text-zinc-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Thinking…
+              </span>
+            )}
+          </div>
+
+          {testCase && (
+            <div className="mt-2 rounded-xl border border-indigo-500/25 bg-indigo-500/5 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] text-indigo-300">
+                  {testCase.id}
+                </span>
+                <span className="text-[10px] uppercase tracking-wider text-zinc-500">
+                  {testCase.type} · {testCase.priority} · {testCase.module}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs font-medium text-zinc-200 leading-snug">{testCase.title}</p>
+              <p className="mt-1 text-[11px] text-zinc-500">
+                {testCase.steps.length} steps · {testCase.expectedResult.slice(0, 90)}
+              </p>
+              <div className="mt-2.5">
+                {added.has(testCase.id) ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-400">
+                    <Check className="h-3.5 w-3.5" />
+                    Added to the suite — Automate it from the Test Cases card
+                  </span>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => onAdd(testCase)}
+                    className="text-[11px]"
+                    title="Add this test case to the suite"
+                  >
+                    <ListPlus className="h-3.5 w-3.5" />
+                    Add to test suite
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

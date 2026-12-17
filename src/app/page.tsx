@@ -800,6 +800,17 @@ export default function DashboardPage() {
                 onMessagesChange={setChatMessages}
                 initialEngineLabel={chatEngineLabel}
                 onEngineLabelChange={setChatEngineLabel}
+                onAddTestCase={(tc) => {
+                  // Chat-authored cases join the suite like any other: unique
+                  // id, then the Test Cases card (and its Automate button)
+                  // takes over — scripts and runs follow the same pipeline.
+                  setTestCases((prev) => {
+                    const id = prev.some((t) => t.id === tc.id) ? `${tc.id}-${prev.length + 1}` : tc.id;
+                    return [...prev, { ...tc, id }];
+                  });
+                  if (phase !== "generated") setPhase("generated");
+                  scrollToSection("testcases-section");
+                }}
               />
             </section>
           )}
