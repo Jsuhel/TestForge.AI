@@ -256,7 +256,7 @@ async function attemptLogin(
     await smartFill(page, /email|username|user id|login/i, username, "username", "email");
     await smartFill(page, /password|passcode/i, password, "password", "password");
     await smartClickSubmit(page);
-    await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
     return true;
   } catch {
     emit({ kind: "info", text: "No login form found — continuing without signing in." });
@@ -441,7 +441,7 @@ async function executeStep(
   //    the top of executeStep).
   if (isObservation) {
     emit({ kind: "action", text: "Waiting for the page to settle…" });
-    await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
     return "page settled — ready to verify";
   }
 
@@ -450,13 +450,13 @@ async function executeStep(
     emit({ kind: "action", text: "Clicking the primary action button…" });
     try {
       await smartClickSubmit(page);
-      await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+      await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
       return "clicked the primary action button";
     } catch (error) {
       // No recognized button — many search-style forms submit on Enter in the
       // just-filled field, so try that before declaring the step dead.
       await page.keyboard.press("Enter");
-      await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+      await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
       if (error instanceof StepNotApplicableError) {
         return "submitted by pressing Enter (no dedicated action button)";
       }
@@ -481,7 +481,7 @@ async function verifyExpected(page: Page, tc: TestCase): Promise<string> {
 
   if (/reject|decline|invalid|error|fail/.test(denegated)) {
     const alert = page.locator("[role=alert], .error, .error-message, .invalid-feedback, .alert").first();
-    if (await alert.isVisible({ timeout: 6_000 }).catch(() => false)) {
+    if (await alert.isVisible({ timeout: 4_000 }).catch(() => false)) {
       return "validation/error message is shown — expected rejection confirmed";
     }
     throw new Error("expected an error/validation message, but none appeared on the page");
@@ -491,7 +491,7 @@ async function verifyExpected(page: Page, tc: TestCase): Promise<string> {
     const success = page
       .getByText(/success|approved|completed|created|confirm|thank|welcome/i)
       .first();
-    if (await success.isVisible({ timeout: 6_000 }).catch(() => false)) {
+    if (await success.isVisible({ timeout: 4_000 }).catch(() => false)) {
       return "success confirmation is visible";
     }
     // No literal success banner — fall through to the content check instead of
@@ -500,7 +500,7 @@ async function verifyExpected(page: Page, tc: TestCase): Promise<string> {
 
   if (/display|show|visible|appear|calc|complete|confirm|journey|page/.test(denegated)) {
     const main = page.locator("main, [role=main], body").first();
-    if (await main.isVisible({ timeout: 6_000 })) {
+    if (await main.isVisible({ timeout: 4_000 })) {
       return "expected content is rendered on the page";
     }
     throw new Error("expected content did not render");
@@ -543,6 +543,21 @@ export async function runTestCase(
           25_000,
           "browser context",
         );
+        // Cloud containers are CPU-starved at busy hours — skip images,
+        // fonts and media (the DOM, styles and behaviour are identical) so
+        // pages render and interactions run with far less work. Local runs
+        // keep full fidelity.
+        if (usingRemote) {
+          await context
+            .route("**/*", (route) => {
+              const type = route.request().resourceType();
+              if (type === "image" || type === "media" || type === "font") {
+                return route.abort();
+              }
+              return route.continue();
+            })
+            .catch(() => undefined);
+        }
         const page = await withTimeout(context.newPage(), 25_000, "page");
         return { context, page };
       } catch (error) {
@@ -582,10 +597,15 @@ export async function runTestCase(
         });
         await screencastSession.send("Page.startScreencast", {
           format: "jpeg",
-          quality: 60,
-          maxWidth: 1280,
-          maxHeight: 800,
-          everyNthFrame: 1,
+          // Encoding every compositor frame at full size starves the tiny
+          // cloud container's CPU and slows the very actions being streamed
+          // (a 3-step run stretched from ~25s to ~120s). A third of the
+          // frames at 960×600/q50 is still fluid video at a fraction of the
+          // encode cost.
+          quality: 50,
+          maxWidth: 960,
+          maxHeight: 600,
+          everyNthFrame: 3,
         });
         emit({ kind: "info", text: "Live view is on — watch the browser work in the panel above the console." });
       } catch {
@@ -663,7 +683,7 @@ export async function runTestCase(
             "Big retail sites (Amazon, Flipkart, …) refuse datacenter IPs. Run this test locally with `npm run dev` + \"Watch it live\", or point it at a test-friendly URL.",
         );
       }
-      await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => undefined);
+      await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
     } catch (error) {
       if (error instanceof RunError) throw error;
       throw new RunError(friendlyError(error, "the application"));
