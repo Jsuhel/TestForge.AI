@@ -198,7 +198,9 @@ function stepToCode(step: string, index: number): string[] {
   }
 
   if (/observe|verify|note|repeat/.test(s)) {
-    lines.push(comment, "await page.waitForLoadState(\"networkidle\");");
+    // "load", not "networkidle" — analytics/polling keep real apps permanently
+    // un-idle, so a networkidle wait just burns its full timeout.
+    lines.push(comment, "await page.waitForLoadState(\"load\");");
     return lines;
   }
 
@@ -278,7 +280,7 @@ export function builtinPlaywrightScript(
   // step mentions it.
   const openApp: string[] = [
     "await page.goto(url, { waitUntil: \"domcontentloaded\" });",
-    "await page.waitForLoadState(\"networkidle\");",
+    "await page.waitForLoadState(\"load\");",
   ];
   if (hasLogin) {
     openApp.push(
@@ -287,7 +289,7 @@ export function builtinPlaywrightScript(
       "await page.getByLabel(/email|username/i).first().fill(username);",
       "await page.getByLabel(/password/i).first().fill(password);",
       "await page.getByRole(\"button\", { name: /log ?in|sign ?in|submit/i }).first().click();",
-      "await page.waitForLoadState(\"networkidle\");",
+      "await page.waitForLoadState(\"load\");",
     );
   }
 

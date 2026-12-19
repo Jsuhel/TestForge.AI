@@ -24,6 +24,7 @@ import {
   type SessionSummary,
 } from "@/lib/session-store";
 import type { RunLogLine, RunResult } from "@/lib/runner";
+import { createRunBus, pushFrame, pushLog, resetRunBus, type RunBus } from "@/lib/run-bus";
 import type { ChatMessage, RequirementAnalysis, TestCase } from "@/lib/types";
 import type { SessionPhase } from "@/lib/session-store";
 
@@ -67,10 +68,17 @@ export default function DashboardPage() {
   const [automationError, setAutomationError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
-  /** Latest live screencast frame from the headless cloud browser (base64 JPEG). */
-  const [runFrame, setRunFrame] = useState<string | null>(null);
+  /** True once the live stream says this run executes on a remote cloud
+   *  browser — drives the headless-run narration banner. Detected once per
+   *  run instead of re-scanning every log line. */
+  const [runRemote, setRunRemote] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  /** Committed log lines (filled once when a run finishes — NOT per line:
+   *  per-line state churn re-rendered the whole dashboard mid-run). */
   const [runLogs, setRunLogs] = useState<RunLogLine[]>([]);
+  /** Live-stream event bus — screencast frames and log lines flow through here
+   *  to the small live components without any page-level re-render. */
+  const [runBus] = useState<RunBus>(createRunBus);
 
   // ── Project sessions (persistent history) ─────────────────────────────────
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -487,7 +495,14 @@ export default function DashboardPage() {
     setRunError(null);
     setRunResult(null);
     setRunLogs([]);
-    setRunFrame(null);
+    setRunRemote(false);
+    resetRunBus(runBus);
+
+    // Frames and log lines go through the bus (straight to the live view and
+    // console components); page state only records the run's outcome, so the
+    // dashboard doesn't re-render several times per second mid-run.
+    const logsRef: RunLogLine[] = [];
+    let remoteSeen = false;
 
     try {
       const response = await fetch("/api/run", {
@@ -534,10 +549,15 @@ export default function DashboardPage() {
           }
 
           if (event.type === "frame" && event.data) {
-            setRunFrame(event.data);
+            pushFrame(runBus, event.data);
           } else if (event.type === "log" && event.line) {
             const entry = event.line;
-            setRunLogs((logs) => [...logs, entry]);
+            logsRef.push(entry);
+            pushLog(runBus, entry);
+            if (!remoteSeen && /remote cloud browser/i.test(entry.text)) {
+              remoteSeen = true;
+              setRunRemote(true);
+            }
           } else if (event.type === "done" && event.result) {
             setRunResult(event.result);
           } else if (event.type === "error") {
@@ -549,6 +569,7 @@ export default function DashboardPage() {
       setRunError("Network error while running the test. Please try again.");
     } finally {
       setRunning(false);
+      setRunLogs(logsRef);
     }
   };
 
@@ -863,7 +884,8 @@ export default function DashboardPage() {
                 runResult={runResult}
                 runError={runError}
                 runLogs={runLogs}
-                liveFrame={runFrame}
+                runBus={runBus}
+                remoteRun={runRemote || runLogs.some((l) => /remote cloud browser/i.test(l.text))}
                 onClose={() => {
                   setAutomationTc(null);
                   setAutomationScript(null);

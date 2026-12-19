@@ -86,7 +86,13 @@ test.describe("Pipeline (mocked APIs)", () => {
   test("generates, edits and saves the Playwright script", async ({ page }) => {
     await generateTestCases(page);
 
-    await page.getByRole("button", { name: "Automate" }).first().click();
+    // Scoped + exact: the chat card's suggestion chip ("What does the Automate
+    // button do?") also matches a bare name "Automate" substring query.
+    await page
+      .locator("#testcases-section")
+      .getByRole("button", { name: "Automate", exact: true })
+      .first()
+      .click();
     await expect(page.locator("#automation-section")).toBeVisible();
 
     await page
@@ -172,7 +178,11 @@ test.describe("Pipeline (mocked APIs)", () => {
     await page.getByRole("button", { name: /Generate Test Cases/i }).click();
     await expect(page.locator("#testcases-section")).toBeVisible({ timeout: 30_000 });
 
-    await page.getByRole("button", { name: "Automate" }).first().click();
+    await page
+      .locator("#testcases-section")
+      .getByRole("button", { name: "Automate", exact: true })
+      .first()
+      .click();
     await expect(page.locator("#automation-section")).toBeVisible();
     // The URL prerequisite is the first input in the form (type=url).
     await page.locator("#automation-section input").first().fill("https://example.com");
@@ -194,9 +204,11 @@ test.describe("Pipeline (mocked APIs)", () => {
     await expect(report.locator("img")).toHaveCount(2);
 
     // The downloadable HTML report embeds the failures and the screenshot.
+    // The button's label is "HTML" (the Excel sibling is "Excel (with
+    // screenshots)") — exact so the .spec.ts pane text can't collide.
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      report.getByRole("button", { name: "Download Report" }).click(),
+      report.getByRole("button", { name: "HTML", exact: true }).click(),
     ]);
     expect(download.suggestedFilename()).toBe("LOGIN_TS_01_Execution_Report.html");
     const { readFile } = await import("fs/promises");

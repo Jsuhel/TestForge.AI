@@ -27,6 +27,7 @@ import { ExecutionReport } from "@/components/dashboard/ExecutionReport";
 import { detectUserInputs } from "@/lib/automate";
 import type { PrerequisiteField } from "@/lib/automate";
 import type { RunLogLine, RunResult, StepResult } from "@/lib/runner";
+import type { RunBus } from "@/lib/run-bus";
 import type { TestCase } from "@/lib/types";
 
 export interface AutomationCardProps {
@@ -44,10 +45,13 @@ export interface AutomationCardProps {
   running: boolean;
   runResult: RunResult | null;
   runError?: string | null;
-  /** Live activity lines streamed from the runner while the test executes. */
+  /** Committed activity lines (the live stream goes through runBus). */
   runLogs?: RunLogLine[];
-  /** Latest screencast frame of the headless cloud browser (base64 JPEG). */
-  liveFrame?: string | null;
+  /** Live-stream bus — frames and log lines flow straight into the small live
+   *  components without re-rendering the rest of the dashboard. */
+  runBus?: RunBus | null;
+  /** True when this run executes on a remote headless cloud browser. */
+  remoteRun?: boolean;
   onClose: () => void;
 }
 
@@ -83,16 +87,44 @@ function CodeLine({ line }: { line: string }) {
   );
 }
 
-/** Terminal-style live feed of everything the runner does, streamed as it happens. */
-function LiveConsole({ logs, running }: { logs: RunLogLine[]; running: boolean }) {
+/** Terminal-style live feed of everything the runner does, streamed as it happens.
+ *  Log lines arrive through the run bus into LOCAL state — appending them via
+ *  page-level props re-rendered the entire dashboard per line mid-run. */
+function LiveConsole({
+  logs: committedLogs,
+  running,
+  bus,
+}: {
+  logs: RunLogLine[];
+  running: boolean;
+  bus?: RunBus | null;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const [liveLogs, setLiveLogs] = useState<RunLogLine[]>(committedLogs);
+
+  // Re-seed when the committed set changes (run start clears, run end commits
+  // the full set) — state adjusted during render, not in an effect, so a stale
+  // log never paints for a frame. Streamed lines append via the subscription.
+  const [seededLogs, setSeededLogs] = useState(committedLogs);
+  if (seededLogs !== committedLogs) {
+    setSeededLogs(committedLogs);
+    setLiveLogs(committedLogs);
+  }
+  useEffect(() => {
+    if (!bus) return;
+    const onLog = (line: RunLogLine) => setLiveLogs((logs) => [...logs, line]);
+    bus.onLog.add(onLog);
+    return () => {
+      bus.onLog.delete(onLog);
+    };
+  }, [bus]);
 
   useEffect(() => {
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [logs.length]);
+  }, [liveLogs.length]);
 
-  if (!logs.length && !running) return null;
+  if (!liveLogs.length && !running) return null;
 
   const colorFor = (kind: RunLogLine["kind"]) =>
     kind === "error"
@@ -124,16 +156,61 @@ function LiveConsole({ logs, running }: { logs: RunLogLine[]; running: boolean }
         ref={ref}
         className="max-h-44 overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed"
       >
-        {logs.map((line, i) => (
+        {liveLogs.map((line, i) => (
           <div key={i} className={colorFor(line.kind)}>
             <span className="mr-1.5 select-none text-zinc-700">{prefixFor(line.kind)}</span>
             {line.text}
           </div>
         ))}
-        {running && !logs.length && (
+        {running && !liveLogs.length && (
           <div className="text-zinc-500">starting the browser…</div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The live screencast view — subscribes to the run bus so each frame repaints
+ *  only this <img>, never the dashboard around it. */
+function LiveFrame({ bus, running }: { bus?: RunBus | null; running: boolean }) {
+  const [frame, setFrame] = useState<string | null>(bus?.frame ?? null);
+
+  // A new run (idle → running) clears whatever frame the previous run left;
+  // the run ENDING must keep the final frame on screen ("Last frame of the
+  // run"). State adjusted during render, not in an effect.
+  const [wasRunning, setWasRunning] = useState(running);
+  if (running !== wasRunning) {
+    setWasRunning(running);
+    if (running) setFrame(null);
+  }
+  useEffect(() => {
+    if (!bus) return;
+    const onFrame = (data: string) => setFrame(data);
+    bus.onFrame.add(onFrame);
+    return () => {
+      bus.onFrame.delete(onFrame);
+    };
+  }, [bus]);
+
+  if (!frame) return null;
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-blue-500/20 bg-zinc-950">
+      <div className="flex items-center gap-2 border-b border-blue-500/20 bg-blue-950/30 px-3 py-1.5 text-[11px] text-blue-300">
+        <span className="relative flex h-2 w-2">
+          {running && (
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-60" />
+          )}
+          <span className={`relative inline-flex h-2 w-2 rounded-full ${running ? "bg-red-500" : "bg-zinc-500"}`} />
+        </span>
+        {running ? "LIVE — headless cloud browser (watch it work)" : "Last frame of the run"}
+      </div>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={`data:image/jpeg;base64,${frame}`}
+        alt={running ? "Live view of the automated browser" : "Final view of the automated browser"}
+        className="w-full"
+      />
     </div>
   );
 }
@@ -195,7 +272,8 @@ export function AutomationCard({
   runResult,
   runError,
   runLogs = [],
-  liveFrame = null,
+  runBus = null,
+  remoteRun = false,
   onClose,
 }: AutomationCardProps) {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -216,11 +294,6 @@ export function AutomationCard({
   }
 
   const effectiveScript = draftScript ?? script;
-
-  // Truth from the stream: on serverless deployments the run happens on a
-  // headless cloud browser, so the "watch it live" checkbox (which only
-  // opens a local window) must not drive the narration banner.
-  const remoteRun = runLogs.some((line) => /remote cloud browser/i.test(line.text));
 
   // Prerequisites derive straight from the test case; the form resets when a
   // different row is automated (state adjusted during render, not in an effect).
@@ -529,27 +602,9 @@ export function AutomationCard({
 
           {/* Live view — the headless cloud browser streamed frame by frame,
               so a serverless run is as watchable as a local headed one. */}
-          {(running || runResult) && liveFrame && (
-            <div className="overflow-hidden rounded-lg border border-blue-500/20 bg-zinc-950">
-              <div className="flex items-center gap-2 border-b border-blue-500/20 bg-blue-950/30 px-3 py-1.5 text-[11px] text-blue-300">
-                <span className="relative flex h-2 w-2">
-                  {running && (
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-60" />
-                  )}
-                  <span className={`relative inline-flex h-2 w-2 rounded-full ${running ? "bg-red-500" : "bg-zinc-500"}`} />
-                </span>
-                {running ? "LIVE — headless cloud browser (watch it work)" : "Last frame of the run"}
-              </div>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`data:image/jpeg;base64,${liveFrame}`}
-                alt={running ? "Live view of the automated browser" : "Final view of the automated browser"}
-                className="w-full"
-              />
-            </div>
-          )}
+          {(running || runResult) && <LiveFrame bus={runBus} running={running} />}
 
-          <LiveConsole logs={runLogs} running={running} />
+          <LiveConsole logs={runLogs} running={running} bus={runBus} />
 
           {runResult && (
             <div className="space-y-3 pt-1">

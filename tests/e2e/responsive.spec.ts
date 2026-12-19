@@ -88,7 +88,13 @@ test("the deep pipeline states stay inside the viewport on a small phone", async
   // Both header actions wrap onto the narrow screen instead of overflowing.
   await expect(page.locator('button[title="Manually add a test case to the suite"]')).toBeVisible();
 
-  await page.getByRole("button", { name: "Automate" }).first().click();
+  // Scoped + exact: the chat card's suggestion chip ("What does the Automate
+  // button do?") also matches a bare name "Automate" substring query.
+  await page
+    .locator("#testcases-section")
+    .getByRole("button", { name: "Automate", exact: true })
+    .first()
+    .click();
   await expect(page.locator("#automation-section")).toBeVisible();
   await page.locator("#automation-section input").first().fill("https://example.com");
   await page.getByRole("button", { name: /Generate Playwright Script/i }).click();

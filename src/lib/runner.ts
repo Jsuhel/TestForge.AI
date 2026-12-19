@@ -42,6 +42,18 @@ export type RunEvent =
 
 const ACTION_TIMEOUT = 8_000;
 
+/** Wall-clock budget for one run. The /api/run function is killed at its host
+ *  duration limit (maxDuration) — a run still going at that point dies
+ *  mid-stream, which the dashboard experiences as a crash. Stopping just
+ *  under the limit and returning a partial report turns that hard crash into
+ *  an honest, downloadable result. Env-overridable for hosts with different
+ *  limits. Default 240s < the route's 300s maxDuration, leaving room for the
+ *  browser teardown and the final stream flush. */
+function runBudgetMs(): number {
+  const raw = Number(process.env.TESTFORGE_RUN_BUDGET_MS);
+  return Number.isFinite(raw) && raw >= 1_000 ? raw : 240_000;
+}
+
 export class RunError extends Error {}
 
 /** The step's target (field/button) doesn't exist on the current page — e.g. the
@@ -159,26 +171,31 @@ async function shoot(page: Page): Promise<string | undefined> {
     .catch(() => undefined);
 }
 
-/** Pick the first empty visible text-ish input so successive fills don't overwrite each other. */
+/** Pick the first empty visible text-ish input so successive fills don't overwrite each other.
+ *  One evaluateAll round-trip inspects every candidate — probing inputs one by
+ *  one through the protocol used to cost up to 8 × 1.5s on form-heavy pages. */
 async function firstEmptyInput(page: Page): Promise<Locator | null> {
   const inputs = page.locator(
     "input:visible:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), textarea:visible",
   );
-  const count = Math.min(await inputs.count(), 8);
-  for (let i = 0; i < count; i++) {
-    const candidate = inputs.nth(i);
-    try {
-      if ((await candidate.inputValue({ timeout: 1500 })) === "") return candidate;
-    } catch {
-      // not fillable — try the next one
+  const count = await inputs.count();
+  if (count === 0) return null;
+  const index = await inputs.evaluateAll((els) => {
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i] as HTMLInputElement | HTMLTextAreaElement;
+      if (el.value === "") return i;
     }
-  }
-  return count > 0 ? inputs.first() : null;
+    return -1;
+  });
+  return inputs.nth(index >= 0 ? index : 0);
 }
 
 /**
  * Self-healing field fill: label → placeholder → semantic input type →
  * accessible textbox name → test id → first empty visible input.
+ * Each probe is bounded (short visible-wait, short fill) — a strategy that
+ * matches a hidden/stale element must cost ~1.5s, never the full action
+ * timeout, or a five-strategy miss would stall the run for half a minute.
  */
 async function smartFill(
   page: Page,
@@ -204,10 +221,9 @@ async function smartFill(
 
   for (const attempt of attempts) {
     try {
-      if ((await attempt.locator.count()) > 0) {
-        await attempt.locator.fill(v, { timeout: ACTION_TIMEOUT });
-        return `filled ${what} (matched by ${attempt.how})`;
-      }
+      await attempt.locator.waitFor({ state: "visible", timeout: 1_500 });
+      await attempt.locator.fill(v, { timeout: 3_000 });
+      return `filled ${what} (matched by ${attempt.how})`;
     } catch {
       // this strategy failed — fall through to the next
     }
@@ -223,16 +239,23 @@ async function smartFill(
   );
 }
 
-/** Self-healing primary-button click. */
+/** Self-healing primary-button click. The first (semantic) attempt gets the
+ *  real action budget; the fallbacks are quick probes so a page without any
+ *  recognizable button reaches the Enter fallback in seconds, not after 3×8s. */
 async function smartClickSubmit(page: Page): Promise<void> {
-  const attempts: Locator[] = [
-    page.getByRole("button", { name: /submit|continue|next|confirm|save|register|apply|send|log ?in|sign ?in|create|search/i }).first(),
-    page.locator("input[type=submit], button[type=submit]").first(),
-    page.locator("button:visible").first(),
+  const attempts: Array<{ locator: Locator; timeout: number }> = [
+    {
+      locator: page
+        .getByRole("button", { name: /submit|continue|next|confirm|save|register|apply|send|log ?in|sign ?in|create|search/i })
+        .first(),
+      timeout: ACTION_TIMEOUT,
+    },
+    { locator: page.locator("input[type=submit], button[type=submit]").first(), timeout: 2_000 },
+    { locator: page.locator("button:visible").first(), timeout: 2_000 },
   ];
   for (const attempt of attempts) {
     try {
-      await attempt.click({ timeout: ACTION_TIMEOUT });
+      await attempt.locator.click({ timeout: attempt.timeout });
       return;
     } catch {
       // try next strategy
@@ -252,11 +275,25 @@ async function attemptLogin(
   emit: (line: RunLogLine) => void,
 ): Promise<boolean> {
   emit({ kind: "action", text: `Signing in as ${username}…` });
+  // Cheap gate: a sign-in needs a visible text input somewhere. Without it,
+  // probing every fill strategy on a formless page stalls the run for seconds.
+  const hasForm = await page
+    .locator("input:visible, textarea:visible")
+    .first()
+    .waitFor({ state: "visible", timeout: 1_500 })
+    .then(
+      () => true,
+      () => false,
+    );
+  if (!hasForm) {
+    emit({ kind: "info", text: "No login form found — continuing without signing in." });
+    return false;
+  }
   try {
     await smartFill(page, /email|username|user id|login/i, username, "username", "email");
     await smartFill(page, /password|passcode/i, password, "password", "password");
     await smartClickSubmit(page);
-    await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
+    await page.waitForLoadState("load", { timeout: 1_500 }).catch(() => undefined);
     return true;
   } catch {
     emit({ kind: "info", text: "No login form found — continuing without signing in." });
@@ -441,7 +478,7 @@ async function executeStep(
   //    the top of executeStep).
   if (isObservation) {
     emit({ kind: "action", text: "Waiting for the page to settle…" });
-    await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
+    await page.waitForLoadState("load", { timeout: 2_000 }).catch(() => undefined);
     return "page settled — ready to verify";
   }
 
@@ -450,13 +487,13 @@ async function executeStep(
     emit({ kind: "action", text: "Clicking the primary action button…" });
     try {
       await smartClickSubmit(page);
-      await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
+      await page.waitForLoadState("load", { timeout: 1_500 }).catch(() => undefined);
       return "clicked the primary action button";
     } catch (error) {
       // No recognized button — many search-style forms submit on Enter in the
       // just-filled field, so try that before declaring the step dead.
       await page.keyboard.press("Enter");
-      await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
+      await page.waitForLoadState("load", { timeout: 1_500 }).catch(() => undefined);
       if (error instanceof StepNotApplicableError) {
         return "submitted by pressing Enter (no dedicated action button)";
       }
@@ -683,7 +720,11 @@ export async function runTestCase(
             "Big retail sites (Amazon, Flipkart, …) refuse datacenter IPs. Run this test locally with `npm run dev` + \"Watch it live\", or point it at a test-friendly URL.",
         );
       }
-      await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => undefined);
+      // Bounded settle — "load", never "networkidle": analytics beacons and
+      // polling keep real apps permanently un-idle, so a networkidle wait
+      // reliably burns its whole timeout while adding nothing (locator calls
+      // below auto-wait anyway).
+      await page.waitForLoadState("load", { timeout: 4_000 }).catch(() => undefined);
     } catch (error) {
       if (error instanceof RunError) throw error;
       throw new RunError(friendlyError(error, "the application"));
@@ -705,10 +746,36 @@ export async function runTestCase(
 
     // Best-effort execution: a failed step is reported but does not abort the run,
     // so later steps still get their chance and their screenshots.
+    const budgetMs = runBudgetMs();
+    let budgetAnnounced = false;
     for (let i = 0; i < tc.steps.length; i++) {
       const step = tc.steps[i];
       onEvent?.({ type: "step-start", index: i, total: tc.steps.length, step });
       emit({ kind: "action", text: `Step ${i + 1}/${tc.steps.length}: ${step}` });
+
+      // Out of safe runway — wrap up BEFORE the host kills the function, so
+      // the stream ends with a real report instead of dying mid-run.
+      if (Date.now() - started > budgetMs) {
+        if (!budgetAnnounced) {
+          budgetAnnounced = true;
+          emit({
+            kind: "error",
+            text: `The run reached its ${Math.round(budgetMs / 1000)}s safe time budget — remaining steps are skipped and a partial report is returned instead of crashing. Try a shorter scenario, a faster target site, or run it locally with \`npm run dev\`.`,
+          });
+        }
+        const screenshot = await shoot(page);
+        const result: StepResult = {
+          index: i,
+          step,
+          status: "skipped",
+          detail: "skipped — the run exceeded the server time budget before this step could execute",
+          screenshot,
+        };
+        steps.push(result);
+        onEvent?.({ type: "step-result", result });
+        continue;
+      }
+
       try {
         if (browserDisconnected) throw new Error("browser was closed before this step could run");
         const detail = await executeStep(page, step, params, state, emit);
@@ -783,7 +850,9 @@ export async function runTestCase(
       // applies to browsers launched on the user's own machine.
       headed: usingRemote ? false : headed,
       browser: label,
-      overall: expectedStatus === "passed" && !anyFailed ? "passed" : "failed",
+      // A run that hit its time budget is incomplete — never report it as
+      // passed, even when every step that DID run succeeded.
+      overall: expectedStatus === "passed" && !anyFailed && !budgetAnnounced ? "passed" : "failed",
       durationMs: Date.now() - started,
       steps,
     };
